@@ -76,6 +76,7 @@ import re
 import argparse
 import logging
 import threading
+import subprocess
 from contextlib import ExitStack
 from abc import ABC, abstractmethod
 from datetime import datetime
@@ -102,6 +103,7 @@ class State(Enum):
     READY = "ready"
     MEASURING = "measuring"
     MEASURE_COMPLETE = "measure_complete"
+    PROCESSING = "processing"
     ERROR = "error"
 
 
@@ -437,6 +439,8 @@ class VimbaXCameraApp:
         self._stop_event = threading.Event()
 
         self._status_thread = None
+        self._process_lock = threading.Lock()
+        self._processing_process = None
 
         # The shared MQTT library invokes this callback on the network
         # thread for every message it receives.
@@ -473,11 +477,24 @@ class VimbaXCameraApp:
         return True
 
     def stop(self):
-        """Stop the status loop, the MQTT client and the measurer."""
+        """Stop the status loop, MQTT client, measurer and processing job."""
         self._running = False
         self._stop_event.set()
         if self._client:
             self._client.stop()
+        with self._process_lock:
+            process = self._processing_process
+        if process is not None and process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+                process.wait(timeout=5)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            except Exception as exc:
+                logging.error("Failed to stop processing job: %s", exc)
         try:
             self._measurer.stop()
         except Exception as e:
@@ -655,6 +672,46 @@ class VimbaXCameraApp:
                     logging.warning("Invalid part %r in command: %r",
                                     part, payload)
                     return
+        elif payload.lower().startswith("start_process:"):
+            parts = payload.split(";")
+            object_name = self._parse_object_name(parts[0][len("start_process:"):])
+            if not object_name:
+                logging.warning("Empty object name in command: %r", payload)
+                return
+
+            with self._process_lock:
+                existing = self._processing_process
+                if existing is not None and existing.poll() is None:
+                    logging.warning("Photo processing is already running (PID %s)", existing.pid)
+                    return
+
+            candidates = (
+                os.path.join(SCRIPT_DIR, "run_photogrammetry.sh"),
+                os.path.join(PROJECT_DIR,"..", "run_photogrammetry.sh"),
+            )
+            script_path = next((path for path in candidates if os.path.isfile(path)), None)
+            if script_path is None:
+                logging.error(
+                    "Photo processing script not found. Checked: %s",
+                    ", ".join(candidates),
+                )
+                self._set_state(State.ERROR, object_name=object_name)
+                return
+
+            safe_name = self._safe_filename(object_name)
+            timestamp = datetime.now().strftime("%Y%m%dT%H%M%S_%f")
+            log_dir = os.path.join(self._measures_dir, safe_name)
+            os.makedirs(log_dir, exist_ok=True)
+            log_path = os.path.join(log_dir, f"processing_{timestamp}.log")
+
+            # self._set_state(State.PROCESSING, object_name=object_name)
+            # threading.Thread(
+            #     target=self._run_photogrammetry,
+            #     args=(script_path, object_name, log_path),
+            #     daemon=True,
+            #     name="photogrammetry",
+            # ).start()
+            return
         else:
             try:
                 parts = shlex.split(payload)
@@ -667,6 +724,60 @@ class VimbaXCameraApp:
             object_name = " ".join(parts[1:]).strip()
 
         self._start_measurement(object_name, position, waypoint, exposure_us)
+
+    def _run_photogrammetry(self, script_path: str, object_name: str,
+                            log_path: str) -> None:
+        """Run a photogrammetry script outside the MQTT callback thread."""
+        try:
+            with open(log_path, "w", encoding="utf-8", buffering=1) as log_file:
+                log_file.write(f"Object: {object_name}\n")
+                log_file.write(f"Script: {script_path}\n")
+                log_file.write(f"Started: {datetime.now().isoformat()}\n\n")
+                log_file.flush()
+
+                process = subprocess.Popen(
+                    ["bash", script_path, object_name],
+                    cwd=os.path.dirname(script_path),
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+                with self._process_lock:
+                    self._processing_process = process
+
+                logging.info(
+                    "Started photogrammetry PID %s; output: %s",
+                    process.pid,
+                    log_path,
+                )
+                returncode = process.wait()
+                log_file.write(f"\nFinished: {datetime.now().isoformat()}\n")
+                log_file.write(f"Exit status: {returncode}\n")
+
+            if returncode != 0:
+                logging.error(
+                    "Photogrammetry failed with status %s; see %s",
+                    returncode,
+                    log_path,
+                )
+            else:
+                logging.info("Photogrammetry completed; log: %s", log_path)
+
+        except Exception as exc:
+            logging.exception("Could not start photogrammetry process: %s", exc)
+            if self._running:
+                self._set_state(State.ERROR, object_name=object_name)
+            return
+        finally:
+            with self._process_lock:
+                if self._processing_process is not None:
+                    self._processing_process = None
+
+        if self._running and not self._stop_event.is_set():
+            if returncode == 0:
+                self._set_state(State.READY)
+            else:
+                self._set_state(State.ERROR, object_name=object_name)
 
     @staticmethod
     def _parse_object_name(value: str) -> str:
@@ -746,7 +857,7 @@ def build_mqtt_config(args) -> MQTTConfig:
     return MQTTConfig(
         broker=args.broker,
         port=args.port,
-        client_id="vimbax_cam_app",
+        client_id="vimbax_cam_app_1",
         keepalive=60,
         clean_session=True,
         verbose=True,

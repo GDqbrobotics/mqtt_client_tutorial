@@ -423,17 +423,6 @@ def _start_mosquitto(port: int = 1883) -> Optional[subprocess.Popen]:
 
     Returns the Popen object if successful, None if mosquitto is not available.
     """
-    import subprocess
-    import shutil
-    import tempfile
-    import os
-
-def _start_mosquitto(port: int = 1883) -> Optional[subprocess.Popen]:
-    """
-    Start a mosquitto broker as a subprocess.
-
-    Returns the Popen object if successful, None if mosquitto is not available.
-    """
     # Check if mosquitto is available
     mosquitto_path = shutil.which('mosquitto')
     if not mosquitto_path:

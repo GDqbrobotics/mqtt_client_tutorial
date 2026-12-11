@@ -74,6 +74,8 @@ device.
 Transitions:
 
 - `initializing` → `ready` — once the measurer is ready (connection/login OK).
+- If initialization fails, the app logs the error and stays `initializing`;
+  measurements are not accepted.
 - `ready` → `measuring` — on receiving `measure <object_name>`.
 - `measuring` → `measure_complete` — when the measurement is taken.
 - `measure_complete` → `ready` — after the result file has been saved.
@@ -179,6 +181,9 @@ To drive a real instrument, select the `usb` (OTG) or `lan` backend:
 # USB / OTG (device at its default address)
 python vanta_mqtt_app.py --device usb
 
+# optionally apply beam configuration at startup (can delay startup)
+python vanta_mqtt_app.py --device usb --configure-beams
+
 # LAN, with an explicit IP
 python vanta_mqtt_app.py --device lan --ip 192.168.7.2
 ```
@@ -211,6 +216,7 @@ python vanta_mqtt_app.py \
 | `--measures-dir DIR`   | `./measures`     | Directory where measurement files are saved.            |
 | `--device {sim,usb,lan}` | `sim`          | Measurement backend: simulator, or real Vanta via USB/LAN. |
 | `--ip HOST`            | —                | Vanta device IP (for `--device usb`/`lan`).             |
+| `--configure-beams`    | off              | Optionally send beam settings after login (may delay startup). |
 | `--measure-duration S` | `3.0`            | Simulated acquisition duration, in seconds (sim only).  |
 
 `Ctrl+C` performs a graceful shutdown (status loop stopped, MQTT client and
@@ -249,8 +255,10 @@ Simulated result example:
 }
 ```
 
-With the real device the `result` field contains the instrument's raw result
-payload and `simulated` is `false`.
+For a real Vanta, the saved JSON file is the raw result payload from the
+instrument (`analysis`, `chemistry`, and related result fields), not a wrapper
+object. The device measurement uses a 30-second exposure and stops the test
+before saving.
 
 ---
 
@@ -309,17 +317,24 @@ python vanta_mqtt_app.py
 `VantaMeasurer` is a best-effort integration on top of `VantaClient`:
 
 * `start()` — discovers the device, opens the WebSocket, logs in
-  (`Administrator` / `0000`) and clears faults.
-* `measure()` — starts the test (`commandId 601`), then polls for the result
-  notification (`commandId 403`, `id 206`), sending a heartbeat every poll.
-* `stop()` — closes the WebSocket.
+  (`Administrator` / `0000`) and clears faults. Beam configuration is skipped
+  unless `--configure-beams` is specified.
+* `measure()` — runs a 30-second exposure, sends the stop command, waits for the
+  stopped notification, and returns the latest raw result.
+* `VantaClient` sends a Pet Watchdog heartbeat every second from connection
+  until shutdown, including idle periods between commands.
+* `stop()` — stops the watchdog and closes the WebSocket.
+
+For the standalone `vanta_api_client.py` menu, use `measure [seconds]` to start
+a test, run for the requested duration (5 seconds by default), stop the test,
+and display the latest result with all reported chemistry elements. Beam
+configuration is optional: use `configure-beams` in this menu, or pass
+`--configure-beams` to the MQTT application.
 
 A few things to keep in mind when using real hardware:
 
 * The instrument must be reachable and logged in for an acquisition to
   complete; `start()` raises if any step fails (the app then goes to `ready`).
-* `measure()` waits up to `timeout` seconds (default 120 s) for the result and
-  stops the test if it times out.
 * The login credentials and notification IDs mirror those in
   `vanta_api_client.py`; adjust there if your instrument differs.
 

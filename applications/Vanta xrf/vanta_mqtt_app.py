@@ -165,13 +165,14 @@ class VantaMeasurer(Measurer):
     for an acquisition to complete.
     """
 
+    EXPOSURE_SECONDS = 30.0
+
     def __init__(self, connection_type: str = "usb", host: str = None,
-                 timeout: float = 120.0):
+                 configure_beams: bool = False):
         # Imported lazily so the simulation path has no websocket dependency.
         from vanta_api_client import VantaClient
         self._client = VantaClient(connection_type=connection_type, host=host)
-        self._timeout = timeout
-        self._result = None
+        self._configure_beams = configure_beams
 
     def start(self):
         host = self._client.discover_device()
@@ -180,43 +181,22 @@ class VantaMeasurer(Measurer):
         if not self._client.connect():
             raise RuntimeError("Could not connect to the Vanta device")
         if not self._client.login():
+            self._client.close()
             raise RuntimeError("Could not log in to the Vanta device")
+        if self._configure_beams and not self._client.set_beam_configuration():
+            self._client.close()
+            raise RuntimeError("Could not set the Vanta beam configuration")
         self._client.clear_faults()
 
     def measure(self, object_name: str):
-        self._result = None
-        if not self._client.start_test():
-            raise RuntimeError("Failed to start the XRF test")
-
-        # Poll for the result notification (commandId 403 / id 206).
-        deadline = time.time() + self._timeout
-        while self._result is None and time.time() < deadline:
-            self._client._listen_for_notification()
-            self._client.heartbeat()
-            time.sleep(0.2)
-
-        if self._result is None:
-            # Try to stop the test cleanly before giving up.
-            try:
-                self._client.stop_test()
-            except Exception:
-                pass
-            raise RuntimeError("No result received before timeout")
-
-        result = self._result
-        return {
-            "object": object_name,
-            "simulated": False,
-            "timestamp": datetime.now().isoformat(),
-            "result": result,
-        }
+        if not self._client.measure(self.EXPOSURE_SECONDS):
+            raise RuntimeError("The Vanta measurement did not stop cleanly")
+        if self._client.latest_result is None:
+            raise RuntimeError("The Vanta measurement returned no result")
+        return self._client.latest_result
 
     def stop(self):
-        try:
-            if self._client.ws:
-                self._client.ws.close()
-        except Exception:
-            pass
+        self._client.close()
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +302,6 @@ class VantaXRFApp:
             time.sleep(1.0)
         except Exception as e:
             logging.error("Initialisation failed: %s", e)
-            self._set_state(State.READY)
             return
         self._set_state(State.READY)
 
@@ -390,22 +369,25 @@ class VantaXRFApp:
         payload = msg.payload.decode("utf-8", errors="replace").strip()
         logging.info("Command received on %s: %r", msg.topic, payload)
         self._handle_command(payload)
-
+    
     def _handle_command(self, payload: str):
-        """Parse ``measure <object_name>`` (name may be quoted / contain spaces)."""
         try:
-            parts = shlex.split(payload)
-        except ValueError:
-            logging.warning("Could not parse command: %r", payload)
-            return
-        if len(parts) >= 2 and parts[0].lower() == "measure":
-            object_name = parts[1]
-            if object_name:
-                self._start_measurement(object_name)
+            data = json.loads(payload)
+            
+            # Ensure the parsed JSON is a dictionary (object) and not a list, int, etc.
+            if isinstance(data, dict) and "event" in data and "object_id" in data:
+                event = data["event"]
+                object_name = data["object_id"]
+                if event == "measure":
+                    self._start_measurement(object_name)
+                else:
+                    logging.warning("Unrecognised command: %r", event)
+                return 
             else:
-                logging.warning("Empty object name in command: %r", payload)
-        else:
-            logging.warning("Unrecognised command: %r", payload)
+                logging.warning("Unrecognised command: %r", payload)
+
+        except (json.JSONDecodeError, TypeError):
+            logging.warning("Could not parse command: %r", payload)
 
     # -- persistence --------------------------------------------------------
 
@@ -444,26 +426,38 @@ def build_mqtt_config(args) -> MQTTConfig:
         from mqtt_client import load_config
         return load_config(args.config)
 
+    # Use a unique client_id to avoid collisions when multiple instances run
+    import os
+    unique_id = f"vanta_xrf_app_{os.getpid()}"
+    
     return MQTTConfig(
         broker=args.broker,
         port=args.port,
-        client_id="vanta_xrf_app",
+        client_id=unique_id,
         keepalive=60,
         clean_session=True,
         verbose=True,
         topics=[
-            TopicConfig(topic="vanta/status", qos=1, retain=True,
+            TopicConfig(topic=args.status_topic, qos=1, retain=True,
                         direction="send"),
-            TopicConfig(topic="commands/vanta", qos=1, direction="receive"),
+            TopicConfig(topic=args.command_topic, qos=1, direction="receive"),
         ],
     )
 
 
 def build_measurer(args) -> Measurer:
     if args.device == "usb":
-        return VantaMeasurer(connection_type="usb", host=args.ip)
+        return VantaMeasurer(
+            connection_type="usb",
+            host=args.ip,
+            configure_beams=args.configure_beams,
+        )
     if args.device == "lan":
-        return VantaMeasurer(connection_type="lan", host=args.ip)
+        return VantaMeasurer(
+            connection_type="lan",
+            host=args.ip,
+            configure_beams=args.configure_beams,
+        )
     # default: simulation
     return SimulatedMeasurer(duration=args.measure_duration)
 
@@ -477,9 +471,9 @@ def parse_args():
                         help="MQTT broker address (default: localhost)")
     parser.add_argument("--port", type=int, default=1883,
                         help="MQTT broker port (default: 1883)")
-    parser.add_argument("--status-topic", default="vanta/status",
+    parser.add_argument("--status-topic", default="automata/subsystem/xrf/status",
                         help="Topic used to publish the state")
-    parser.add_argument("--command-topic", default="commands/vanta",
+    parser.add_argument("--command-topic", default="automata/subsystem/xrf/event",
                         help="Topic used to receive 'measure <object>' commands")
     parser.add_argument("--measures-dir", default=os.path.join(SCRIPT_DIR,
                         "measures"),
@@ -489,9 +483,14 @@ def parse_args():
                         help="Measurement backend (default: sim)")
     parser.add_argument("--ip", default=None,
                         help="Vanta device IP (for --device lan/usb)")
-    parser.add_argument("--measure-duration", type=float, default=3.0,
+    parser.add_argument("--configure-beams", action="store_true",
+                        help="Optionally set beam configuration at startup (may take time)")
+    parser.add_argument("--measure-duration", type=float, default=10.0,
                         help="Simulated acquisition duration in seconds")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.configure_beams and args.device == "sim":
+        parser.error("--configure-beams requires --device usb or --device lan")
+    return args
 
 
 def main():
@@ -537,8 +536,7 @@ def main():
         return 1
 
     print("[+] Application running. Send a command to the broker, e.g.:")
-    print(f"    mosquitto_pub -t '{args.command_topic}' -m \"measure 'sample_01'\"")
-    print("    (or just 'measure sample_01')")
+    print(f"    mosquitto_pub -t '{args.command_topic}' -m \"{json.dumps({'event': 'measure', 'object_id': 'sample_01'})}\"")
     print("-" * 60)
 
     app.run_forever()

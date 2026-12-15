@@ -528,6 +528,48 @@ class VantaClient:
         """Request the currently selected method."""
         return self._request_api_data(702, "current method")
 
+    def get_image(self, image_file_name):
+        """Fetch an instrument image and return its decoded JPEG bytes."""
+        if not isinstance(image_file_name, str) or not image_file_name:
+            print("[!] Cannot fetch image: invalid instrument filename")
+            return None
+
+        print(f"[*] Downloading instrument image: {image_file_name}")
+        response = self.send_command({
+            "commandId": 115,
+            "params": {"xrfString": image_file_name},
+        })
+        if not response:
+            print(f"[!] No image response for {image_file_name}")
+            return None
+
+        error = response.get("error")
+        if error:
+            message = (
+                error.get("errorString", "Unknown error")
+                if isinstance(error, dict)
+                else str(error)
+            )
+            print(f"[!] Instrument rejected image request: {message}")
+            return None
+
+        params = response.get("params")
+        image_hex = params.get("imageBuff") if isinstance(params, dict) else None
+        if not isinstance(image_hex, str):
+            print(f"[!] Image response did not contain imageBuff: {image_file_name}")
+            return None
+
+        try:
+            image_bytes = bytes.fromhex(image_hex)
+        except ValueError as error:
+            print(f"[!] Invalid imageBuff for {image_file_name}: {error}")
+            return None
+
+        if not image_bytes.startswith(b"\xff\xd8"):
+            print(f"[!] Image data is not a JPEG: {image_file_name}")
+            return None
+        return image_bytes
+
     def set_beam_configuration(self):
         """Send the beam configuration and allow the instrument time to process it."""
         params = {

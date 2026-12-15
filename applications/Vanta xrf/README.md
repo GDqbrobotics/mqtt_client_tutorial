@@ -258,7 +258,10 @@ Simulated result example:
 For a real Vanta, the saved JSON file is the raw result payload from the
 instrument (`analysis`, `chemistry`, and related result fields), not a wrapper
 object. The device measurement uses a 30-second exposure and stops the test
-before saving.
+before saving. Images listed in the result's `images` array are requested from
+the instrument and saved beside the JSON as `<object_name>.jpeg` (additional
+images use numbered suffixes). Image download failures are logged and do not
+prevent the raw result JSON from being saved.
 
 ---
 

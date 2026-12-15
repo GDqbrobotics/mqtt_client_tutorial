@@ -114,6 +114,9 @@ class Measurer(ABC):
         Returns a JSON-serialisable dict describing the measurement.
         """
 
+    def save_images(self, result: dict, output_stem: str):
+        """Optionally save images associated with a measurement result."""
+
     @abstractmethod
     def stop(self):
         """Release the backend."""
@@ -194,6 +197,37 @@ class VantaMeasurer(Measurer):
         if self._client.latest_result is None:
             raise RuntimeError("The Vanta measurement returned no result")
         return self._client.latest_result
+
+    def save_images(self, result: dict, output_stem: str):
+        images = result.get("images")
+        if not isinstance(images, list):
+            return
+
+        image_index = 0
+        for image in images:
+            if not isinstance(image, dict):
+                logging.warning("Skipping malformed image entry in Vanta result")
+                continue
+            image_file_name = image.get("fileName")
+            if not isinstance(image_file_name, str) or not image_file_name:
+                logging.warning("Skipping Vanta image entry without a fileName")
+                continue
+
+            image_bytes = self._client.get_image(image_file_name)
+            if image_bytes is None:
+                continue
+
+            image_index += 1
+            suffix = "" if image_index == 1 else f"_{image_index}"
+            image_path = f"{output_stem}{suffix}.jpeg"
+            try:
+                with open(image_path, "wb") as image_file:
+                    image_file.write(image_bytes)
+            except OSError as error:
+                logging.error("Failed to save Vanta image to %s: %s", image_path, error)
+                continue
+
+            logging.info("Vanta image saved to %s", image_path)
 
     def stop(self):
         self._client.close()
@@ -402,6 +436,9 @@ class VantaXRFApp:
         except Exception as e:
             logging.error("Failed to save measurement for '%s': %s",
                           object_name, e)
+            return
+
+        self._measurer.save_images(data, os.path.splitext(path)[0])
 
     @staticmethod
     def _safe_filename(name: str) -> str:

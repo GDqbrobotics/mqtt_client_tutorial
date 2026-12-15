@@ -26,7 +26,8 @@ mosquitto_pub \
 
 The state sequence is `initializing` → `ready` → `measuring` →
 `measure_complete` → `ready`. Each result is written to
-`measures/<object_id>.json` and contains a synthetic spectrum with
+`measures/<object_id>_0.json`, then `_1.json`, and so on for repeated
+measurements of the same object. Each file contains a synthetic spectrum with
 `wavenumber_cm1` and `intensity` values.
 
 Override the simulation time or MQTT settings with command-line options:

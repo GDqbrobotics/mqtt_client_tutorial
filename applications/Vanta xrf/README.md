@@ -6,7 +6,7 @@ with a small, explicit **state machine** that is fully driven by MQTT messages.
 
 The application publishes its current state every 2 seconds and reacts to
 `measure <object_name>` commands received on a command topic. When a
-measurement is taken, the result is saved to a file named after the object.
+measurement is taken, the result is saved to a numbered file for the object.
 
 ---
 
@@ -38,7 +38,7 @@ The app is a thin MQTT front-end for the Vanta instrument:
 3. **Run the measurement** — the measurement is delegated to a *measurer*
    backend (a simulator by default, or the real Vanta API client).
 4. **Save the result** — when the acquisition completes the result is written
-   to `measures/<object_name>.json` and the app returns to `ready`.
+   to `measures/<object_name>_<number>.json` and the app returns to `ready`.
 
 Because the MQTT layer comes from the shared library, this application only
 contains the state machine, the command routing and the measurer abstraction —
@@ -226,13 +226,15 @@ device connection closed).
 
 ## Saved measurements
 
-Each completed measurement is written as a JSON file named after the object:
+Each completed measurement is written as a numbered JSON file:
 
 ```
-measures/<object_name>.json
+measures/<object_name>_0.json
+measures/<object_name>_1.json
 ```
 
-(Characters that are invalid in a file name are replaced with `_`.)
+The next number is one greater than the highest existing numeric suffix for
+that object. Characters that are invalid in a file name are replaced with `_`.
 
 Simulated result example:
 
@@ -259,9 +261,10 @@ For a real Vanta, the saved JSON file is the raw result payload from the
 instrument (`analysis`, `chemistry`, and related result fields), not a wrapper
 object. The device measurement uses a 30-second exposure and stops the test
 before saving. Images listed in the result's `images` array are requested from
-the instrument and saved beside the JSON as `<object_name>.jpeg` (additional
-images use numbered suffixes). Image download failures are logged and do not
-prevent the raw result JSON from being saved.
+the instrument and saved beside the JSON using its numbered stem (for example,
+`<object_name>_0.jpeg`). Additional images use numbered suffixes. Image
+download failures are logged and do not prevent the raw result JSON from being
+saved.
 
 ---
 

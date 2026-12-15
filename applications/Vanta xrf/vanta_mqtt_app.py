@@ -426,19 +426,41 @@ class VantaXRFApp:
     # -- persistence --------------------------------------------------------
 
     def _save_measurement(self, object_name: str, data: dict):
-        """Save ``data`` to ``<measures_dir>/<object_name>.json``."""
+        """Save ``data`` to the next numbered file for this object."""
         safe = self._safe_filename(object_name)
-        path = os.path.join(self._measures_dir, safe + ".json")
         try:
-            with open(path, "w") as f:
-                json.dump(data, f, indent=2)
+            serialized = json.dumps(data, indent=2)
+            while True:
+                path = self._next_measurement_path(safe)
+                try:
+                    with open(path, "x") as f:
+                        f.write(serialized)
+                    break
+                except FileExistsError:
+                    # Another app instance created this suffix after our scan.
+                    continue
             logging.info("Measurement for '%s' saved to %s", object_name, path)
-        except Exception as e:
+        except (OSError, TypeError, ValueError) as e:
             logging.error("Failed to save measurement for '%s': %s",
                           object_name, e)
             return
 
         self._measurer.save_images(data, os.path.splitext(path)[0])
+
+    def _next_measurement_path(self, safe_object_name: str) -> str:
+        """Find the next unused ``<object>_<number>.json`` path."""
+        prefix = safe_object_name + "_"
+        suffixes = []
+        for filename in os.listdir(self._measures_dir):
+            if not filename.startswith(prefix) or not filename.endswith(".json"):
+                continue
+            suffix = filename[len(prefix):-len(".json")]
+            if suffix.isascii() and suffix.isdecimal():
+                suffixes.append(int(suffix))
+        next_suffix = max(suffixes, default=-1) + 1
+        return os.path.join(
+            self._measures_dir, f"{safe_object_name}_{next_suffix}.json"
+        )
 
     @staticmethod
     def _safe_filename(name: str) -> str:

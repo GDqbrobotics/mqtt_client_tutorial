@@ -278,11 +278,17 @@ class GoyaLabRamanApp:
         self._start_measurement(sample_id.strip())
 
     def _save_measurement(self, sample_id: str, result: dict[str, Any]) -> None:
-        filename = self._safe_filename(sample_id) + ".json"
-        path = os.path.join(self._measures_dir, filename)
+        safe_sample_id = self._safe_filename(sample_id)
         try:
-            with open(path, "w", encoding="utf-8") as output:
-                json.dump(result, output, indent=2)
+            serialized = json.dumps(result, indent=2)
+            while True:
+                path = self._next_measurement_path(safe_sample_id)
+                try:
+                    with open(path, "x", encoding="utf-8") as output:
+                        output.write(serialized)
+                    break
+                except FileExistsError:
+                    continue
         except (OSError, TypeError, ValueError) as error:
             logging.error(
                 "Failed to save Raman measurement for '%s': %s",
@@ -291,6 +297,21 @@ class GoyaLabRamanApp:
             )
             return
         logging.info("Measurement for '%s' saved to %s", sample_id, path)
+
+    def _next_measurement_path(self, safe_sample_id: str) -> str:
+        """Find the next unused ``<sample>_<number>.json`` path."""
+        prefix = safe_sample_id + "_"
+        suffixes = []
+        for filename in os.listdir(self._measures_dir):
+            if not filename.startswith(prefix) or not filename.endswith(".json"):
+                continue
+            suffix = filename[len(prefix):-len(".json")]
+            if suffix.isascii() and suffix.isdecimal():
+                suffixes.append(int(suffix))
+        next_suffix = max(suffixes, default=-1) + 1
+        return os.path.join(
+            self._measures_dir, f"{safe_sample_id}_{next_suffix}.json"
+        )
 
     @staticmethod
     def _safe_filename(sample_id: str) -> str:

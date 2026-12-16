@@ -421,7 +421,9 @@ class VimbaXCameraApp:
                  measurer: Measurer,
                  measures_dir: str = "measures",
                  status_interval: float = 2.0,
-                 complete_hold: float = 0.5):
+                 complete_hold: float = 0.5,
+                 list_exposure_times: list[float] = [1500, 10000, 40000]
+                 ):
         self._mqtt_config = mqtt_config
         self._status_topic = status_topic
         self._command_topic = command_topic
@@ -429,6 +431,7 @@ class VimbaXCameraApp:
         self._measures_dir = measures_dir
         self._status_interval = status_interval
         self._complete_hold = complete_hold
+        self._list_exposure_times = list_exposure_times
 
         self._client = None
         self._state = State.INITIALIZING
@@ -563,14 +566,26 @@ class VimbaXCameraApp:
         # Publish 'measuring' from this thread: this method is started from
         # the MQTT network thread, where a blocking publish must not run.
         self._publish_status()
+        list_exposure_times = self._list_exposure_times
         try:
-            acquisition_data = self._measurer.measure(object_name, exposure_us=exposure_us)
-            self._set_state(State.MEASURE_COMPLETE, object_name=object_name,
-                            waypoint=waypoint)
-            self._save_measurement(object_name, position, waypoint,
-                                   acquisition_data)
-            if self._stop_event.wait(self._complete_hold):
-                return
+            if exposure_us is not None:
+                acquisition_data = self._measurer.measure(object_name, exposure_us=exposure_us)
+                self._set_state(State.MEASURE_COMPLETE, object_name=object_name,
+                                waypoint=waypoint)
+                self._save_measurement(object_name, position, waypoint,
+                                    acquisition_data)
+                if self._stop_event.wait(self._complete_hold):
+                    return
+
+            else:
+                for exposure_us in list_exposure_times:
+                    acquisition_data = self._measurer.measure(object_name, exposure_us=exposure_us)
+                    self._save_measurement(object_name, position, waypoint,
+                                        acquisition_data)
+                    if self._stop_event.wait(self._complete_hold):
+                        return
+                self._set_state(State.MEASURE_COMPLETE, object_name=object_name,
+                                                    waypoint=waypoint)
         except Exception as e:
             logging.error("Measurement failed: %s", e)
         finally:
@@ -700,7 +715,7 @@ class VimbaXCameraApp:
 
             safe_name = self._safe_filename(object_name)
             timestamp = datetime.now().strftime("%Y%m%dT%H%M%S_%f")
-            log_dir = os.path.join(self._measures_dir, safe_name)
+            log_dir = self._measures_dir
             os.makedirs(log_dir, exist_ok=True)
             log_path = os.path.join(log_dir, f"processing_{timestamp}.log")
 
@@ -793,15 +808,15 @@ class VimbaXCameraApp:
         import cv2
 
         safe_name = self._safe_filename(object_name)
-        output_dir = os.path.join(self._measures_dir, safe_name)
+        output_dir = self._measures_dir
         os.makedirs(output_dir, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%dT%H%M%S_%f")
         if waypoint is None:
             basename = "{}_{}".format(safe_name, timestamp)
         else:
             basename = "{}_wp_{}".format(safe_name, waypoint)
-        image_path = os.path.join(output_dir, basename + ".jpg")
-        metadata_path = os.path.join(output_dir, basename + ".json")
+        image_path = os.path.join(output_dir, basename + "_" + str(acquisition_data["exposure_time_us"]) + ".jpg")
+        metadata_path = os.path.join(output_dir, basename + "_" + str(acquisition_data["exposure_time_us"]) + ".json")
 
         image = acquisition_data.get("image")
         if image is None:
@@ -809,7 +824,7 @@ class VimbaXCameraApp:
         if not cv2.imwrite(image_path, image):
             raise OSError("Failed to write camera image to {}".format(image_path))
 
-        raw_path = os.path.join(output_dir, basename + ".raw")
+        raw_path = os.path.join(output_dir, basename + "_" + str(acquisition_data["exposure_time_us"]) + ".raw")
         with open(raw_path, "wb") as raw_file:
             raw_file.write(acquisition_data["raw_bytes"])
 
@@ -926,6 +941,8 @@ def parse_args():
                         help="VimbaX camera ID (default: first accessible camera)")
     parser.add_argument("--timeout", type=float, default=3.0,
                         help="Camera frame timeout in seconds")
+    parser.add_argument("--list-exposure", nargs="+", type=float, default=[1500, 10000, 40000],
+                            help="List of exposure times in microseconds for the measurement (default: 1500, 10000, 40000)")
     return parser.parse_args()
 
 
@@ -956,6 +973,7 @@ def main():
         measurer=measurer,
         measures_dir=args.measures_dir,
         status_interval=2.0,
+        list_exposure_times=args.list_exposure,
     )
 
     print("=" * 60)

@@ -1,9 +1,8 @@
 # GoyaLab Raman Spectrometer — MQTT Application
 
-MQTT state-machine application for a GoyaLab Raman Spectrometer. The
-simulated backend is available now; instrument communication is intentionally
-left as a scaffold in [`goyalab_api.py`](./goyalab_api.py) until the API details
-are available.
+MQTT state-machine application for a GoyaLab Raman Spectrometer. It supports a
+simulated backend and a hardware backend using the bundled Linux library in
+[`lib_raman_ubuntu`](./lib_raman_ubuntu).
 
 ## Run in simulation mode
 
@@ -37,16 +36,22 @@ python "applications/Goyalab Raman/goyalab_mqtt_app.py" \
   --broker localhost --port 1883 --measure-duration 1.5
 ```
 
-## API integration boundary
+## Hardware mode
 
-The app's `GoyaLabMeasurer` delegates `connect`, `measure`, and `close` to
-`GoyaLabAPI`. These methods currently raise `NotImplementedError`; therefore
-`--device api` is a placeholder and cannot perform measurements yet. Add
-instrument-specific communication only in `goyalab_api.py` when the API
-documentation and connection details are available.
+Install the bundled library's Python dependency, connect the spectrometer,
+then select the API backend:
 
 ```bash
+python -m pip install -r "applications/Goyalab Raman/lib_raman_ubuntu/requirements.txt"
 python "applications/Goyalab Raman/goyalab_mqtt_app.py" --device api
 ```
 
-The API mode reports the unimplemented connection via the application log.
+The adapter connects using automatic device detection, sets a 1000 ms
+exposure and gain 15, and captures a dark frame followed by a laser-on frame
+at 20% power. It switches the laser off after acquisition. Results contain
+the raw and dark counts plus a dark-corrected spectrum indexed by detector
+pixel; the supplied library does not provide wavelength calibration.
+
+`GoyaLabAPI` can also be constructed programmatically with explicit
+`controller_port` and `laser_port` values, or with different exposure, gain,
+and laser-power settings. Both ports must be supplied together.

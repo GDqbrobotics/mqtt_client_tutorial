@@ -376,7 +376,7 @@ def parse_args() -> argparse.Namespace:
         "--device",
         choices=("sim", "api"),
         default="sim",
-        help="Backend to use (the API backend is a placeholder for now)",
+        help="Backend to use (api requires the Raman spectrometer)",
     )
     parser.add_argument(
         "--measure-duration",
